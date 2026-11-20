@@ -11,12 +11,21 @@
 
 #include "editorcanvas.h"
 #include "editorsessions.h"
+#include "agentmode.h"
 #include "appservice.h"
 #include "appsettings.h"
 #include "playbackclock.h"
 #include <QFileInfo>
 
 int main(int argc, char *argv[]) {
+    const bool agent = AgentMode::enabled();
+    if (agent) {
+        // Offscreen windows cannot appear, take focus or add a Dock icon.
+        // SNITT_AGENT_SCREENS selects a Qt offscreen screen configuration file.
+        const QByteArray screens = qgetenv("SNITT_AGENT_SCREENS");
+        qputenv("QT_QPA_PLATFORM", screens.isEmpty() ? QByteArray("offscreen")
+                                                     : "offscreen:configfile=" + screens);
+    }
     QApplication app(argc, argv);
     app.setApplicationName("snitt");
     app.setApplicationDisplayName("Snitt");
@@ -42,6 +51,11 @@ int main(int argc, char *argv[]) {
         if (!arg.startsWith('-')) arg = QFileInfo(arg).absoluteFilePath();
     if (AppService::sendCommand(args)) return 0;
     if (args.contains("--quit")) return 0;
+    if (args.contains("--ping")) return 1; // Reports whether an instance runs.
+    if (args.contains("--screenshot")) {
+        qWarning("--screenshot needs a running Snitt instance.");
+        return 1;
+    }
     QLockFile lock(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
                       .filePath(AppService::serverName() + ".lock"));
     if (!lock.tryLock(0)) {
@@ -61,17 +75,25 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<EditorCanvas>("Snitt", 1, 0, "EditorCanvas");
     qmlRegisterType<PlaybackClock>("Snitt", 1, 0, "PlaybackClock");
 
-    AppSettings settings;
+    AppSettings::Paths paths;
+    if (agent) {
+        const QDir home(AgentMode::home());
+        paths.settingsFile = home.filePath(QStringLiteral("config/settings.ini"));
+        paths.guideFile = home.filePath(QStringLiteral("config/settings-format.md"));
+        paths.defaultPicturesRoot = home.filePath(QStringLiteral("Pictures"));
+        paths.defaultVideosRoot = home.filePath(QStringLiteral("Movies"));
+    }
+    AppSettings settings(paths);
     QQmlApplicationEngine engine;
     EditorSessions editors(&engine, &settings);
     if (!editors.isReady()) return 1;
     QString imagePath;
     for (const auto &arg : args) if (!arg.startsWith('-')) { imagePath = arg; break; }
-    AppService service(&server, &editors, &settings);
-    QTimer::singleShot(200, &editors, [&editors, imagePath, args] {
+    AppService service(&server, &editors, &settings, !agent);
+    QTimer::singleShot(200, &editors, [&editors, imagePath, args, agent] {
         if (!imagePath.isEmpty()) editors.openImage(QUrl::fromLocalFile(imagePath));
         else if (args.contains("--show")) editors.showEditor();
-        else if (!args.contains("--background")) editors.capture();
+        else if (!args.contains("--background") && !agent) editors.capture();
     });
 
     return app.exec();

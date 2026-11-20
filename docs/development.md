@@ -79,6 +79,28 @@ with `SNITT_BUILD_JOBS`, or pass launch arguments such as `./bin/restart --backg
 The separate `./bin/run --quit` command skips rebuilding and signing, so it also
 works while fixing permissions.
 
+### Agent instance
+
+`./bin/agent` runs a private, headless Snitt for coding agents and scripts:
+
+```sh
+./bin/agent start --show            # rebuild and start; or pass an image path
+./bin/agent open /path/to/image.png
+./bin/agent screenshot out.png      # frontmost editor as a PNG
+./bin/agent quit
+```
+
+It sets `SNITT_AGENT=1`, which renders offscreen and disables the menu bar
+icon, global shortcut, desktop capture and file-manager reveal. Settings and
+saved files go to `build/agent/home` (override with `SNITT_AGENT_HOME`), and it
+uses its own single-instance channel, so it never shows windows, takes focus or
+talks to your running Snitt. `SNITT_AGENT_SCREENS` can point at a Qt offscreen
+screen configuration such as `tests/editor-screens.json`.
+
+Test binaries also render offscreen by default, so running one directly opens
+no windows; set `SNITT_INTERACTIVE_TESTS=1` for the desktop tests. Run a subset
+with `./bin/test editor_tests qmlSaveAndClose`.
+
 ## Windows
 
 From PowerShell with MSYS2's UCRT64 GCC/Qt toolchain:

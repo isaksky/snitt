@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "agentmode.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QImageWriter>
@@ -213,6 +214,13 @@ bool Backend::writeCapture(const QImage &image, QString &problem) const {
 
 void Backend::capture(bool multiple, bool video) {
     if (m_capturing || recording() || !m_trim.path().isEmpty()) return;
+    // The headless agent instance must never show selectors or ask macOS for
+    // screen-recording permission.
+    if (AgentMode::enabled()) {
+        emit error(QStringLiteral("Desktop capture is disabled in agent mode."));
+        emit captureFinished(false);
+        return;
+    }
 #ifdef Q_OS_MACOS
     // Without permission macOS can return a successful wallpaper-only image.
     if (!CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess()) {

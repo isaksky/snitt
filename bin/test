@@ -19,7 +19,15 @@ if [ "$(uname -s)" = Darwin ] && [ -n "${SNITT_INTERACTIVE_TESTS:-}" ]; then
     "$QMAKE" "$ROOT/tests/recording_marker.pro"
     make -j"$JOBS"
 fi
-for SUITE in editor_tests imagetool_tests recording_tests; do
+# Usage: bin/test [suite [testfunction...]], e.g. bin/test editor_tests undoRedo
+SUITES="editor_tests imagetool_tests recording_tests"
+if [ "$#" -gt 0 ]; then
+    case " $SUITES " in
+        *" $1 "*) SUITES="$1"; shift ;;
+        *) echo "Unknown test suite '$1'; expected one of: $SUITES" >&2; exit 2 ;;
+    esac
+fi
+for SUITE in $SUITES; do
     TEST_DIR="$ROOT/build/tests"
     [ "$SUITE" = editor_tests ] || TEST_DIR="$TEST_DIR/$SUITE"
     mkdir -p "$TEST_DIR"
@@ -27,10 +35,10 @@ for SUITE in editor_tests imagetool_tests recording_tests; do
     "$QMAKE" "$ROOT/tests/$SUITE.pro"
     make -j"$JOBS"
     TEST_EXIT=0
-    QT_QPA_PLATFORM=offscreen "./$SUITE" -o results.txt,txt -o results.xml,junitxml || TEST_EXIT=$?
+    QT_QPA_PLATFORM=offscreen "./$SUITE" "$@" -o results.txt,txt -o results.xml,junitxml || TEST_EXIT=$?
     cat results.txt
     [ "$TEST_EXIT" -eq 0 ] || exit "$TEST_EXIT"
-    if [ "$SUITE" = editor_tests ]; then
+    if [ "$SUITE" = editor_tests ] && [ "$#" -eq 0 ]; then
         ./editor_tests -platform "offscreen:configfile=$ROOT/tests/editor-screens.json" \
             captureEditorPlacement -o placement-results.txt,txt -o placement-results.xml,junitxml
         cat placement-results.txt

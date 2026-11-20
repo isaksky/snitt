@@ -1,4 +1,5 @@
 #include "appservice.h"
+#include "agentmode.h"
 #include "editorsessions.h"
 #include <QApplication>
 #include <QCryptographicHash>
@@ -17,6 +18,8 @@
 QString AppService::serverName() {
     const QByteArray user = QCryptographicHash::hash(QDir::homePath().toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     QString name = QStringLiteral("snitt-") + QString::fromLatin1(user);
+    // A separate channel keeps agent commands away from the user's instance.
+    if (AgentMode::enabled()) name += QStringLiteral("-agent");
 #ifdef Q_OS_WIN
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
@@ -34,8 +37,9 @@ bool AppService::sendCommand(const QStringList &arguments) {
     return socket.bytesToWrite() == 0 || socket.waitForBytesWritten(1000);
 }
 
-AppService::AppService(QLocalServer *server, EditorSessions *editors, AppSettings *settings, QObject *parent)
-    : QObject(parent), m_editors(editors), m_settings(settings) {
+AppService::AppService(QLocalServer *server, EditorSessions *editors, AppSettings *settings,
+                       bool desktopIntegration, QObject *parent)
+    : QObject(parent), m_editors(editors), m_settings(settings), m_desktop(desktopIntegration) {
     auto capture = [this] { m_editors->capture(); };
     auto hotkeyCapture = [this] { m_editors->hotkeyCapture(); };
     auto show = [this] { m_editors->showEditor(); };
@@ -68,30 +72,32 @@ AppService::AppService(QLocalServer *server, EditorSessions *editors, AppSetting
     };
     connect(m_settings, &AppSettings::settingsChanged, this, refreshShortcutText);
     connect(m_settings, &AppSettings::reloadFailed, this, [this](const QString &message) {
-        m_tray.showMessage(QStringLiteral("Snitt settings not applied"), message, QSystemTrayIcon::Warning);
+        notify(QStringLiteral("Snitt settings not applied"), message);
     });
     connect(m_settings, &AppSettings::editorStateSaveFailed, this, [this](const QString &message) {
-        m_tray.showMessage(QStringLiteral("Could not remember editor choices"), message, QSystemTrayIcon::Warning);
+        notify(QStringLiteral("Could not remember editor choices"), message);
     });
-    m_settings->attachGlobalHotkey(&m_hotkey);
+    // Without desktop integration (agent mode) there is no system-wide shortcut
+    // to take from the user's instance and no menu bar icon.
+    if (m_desktop) m_settings->attachGlobalHotkey(&m_hotkey);
     refreshShortcutText();
     m_tray.setContextMenu(&m_menu);
     connect(&m_tray, &QSystemTrayIcon::activated, this, [capture](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::DoubleClick) capture();
     });
-    m_tray.show();
+    if (m_desktop) m_tray.show();
     connect(m_editors, &EditorSessions::error, this, [this](const QString &message) {
-        m_tray.showMessage(QStringLiteral("Could not open editor"), message, QSystemTrayIcon::Warning);
+        notify(QStringLiteral("Could not open editor"), message);
     });
-    if (!m_hotkey.registered()) {
+    if (m_desktop && !m_hotkey.registered()) {
         QTimer::singleShot(500, this, [this] {
-            m_tray.showMessage(QStringLiteral("Snitt shortcut unavailable"),
-                              m_hotkey.description() + QStringLiteral(". Use Capture region in this menu."), QSystemTrayIcon::Warning);
+            notify(QStringLiteral("Snitt shortcut unavailable"),
+                   m_hotkey.description() + QStringLiteral(". Use Capture region in this menu."));
         });
     }
     if (!m_settings->lastError().isEmpty())
         QTimer::singleShot(750, this, [this] {
-            m_tray.showMessage(QStringLiteral("Snitt settings not applied"), m_settings->lastError(), QSystemTrayIcon::Warning);
+            notify(QStringLiteral("Snitt settings not applied"), m_settings->lastError());
         });
     connect(server, &QLocalServer::newConnection, this, [this, server] {
         while (auto *socket = server->nextPendingConnection()) {
@@ -113,15 +119,27 @@ AppService::AppService(QLocalServer *server, EditorSessions *editors, AppSetting
     });
 }
 
+void AppService::notify(const QString &title, const QString &message) {
+    if (m_desktop) m_tray.showMessage(title, message, QSystemTrayIcon::Warning);
+    else qWarning("%s: %s", qUtf8Printable(title), qUtf8Printable(message));
+}
+
 void AppService::dispatch(const QStringList &arguments) {
     if (arguments.contains("--quit")) { qApp->quit(); return; }
-    if (arguments.contains("--background")) return;
+    if (arguments.contains("--background") || arguments.contains("--ping")) return;
+    // Checked before image paths: the PNG path that follows is an output.
+    const int screenshot = arguments.indexOf("--screenshot");
+    if (screenshot >= 0) { m_editors->saveScreenshot(arguments.value(screenshot + 1)); return; }
     if (arguments.contains("--show")) { m_editors->showEditor(); return; }
     for (const auto &arg : arguments) {
         if (!arg.startsWith('-')) {
             m_editors->openImage(QUrl::fromLocalFile(QFileInfo(arg).absoluteFilePath()));
             return;
         }
+    }
+    if (!m_desktop) {
+        qWarning("Agent mode cannot capture the desktop; pass --show or an image path.");
+        return;
     }
     m_editors->capture();
 }

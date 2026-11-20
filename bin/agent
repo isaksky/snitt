@@ -1,0 +1,119 @@
+#!/usr/bin/env sh
+# Run a private, headless Snitt for coding agents. It renders offscreen, has no
+# tray icon or global hotkey, cannot capture the desktop, and keeps its own
+# settings and output under build/agent, so it never pops up, takes focus or
+# talks to the user's running Snitt. Use it instead of bin/run or bin/restart.
+#
+#   bin/agent start [--show | image.png]  rebuild, then (re)start the agent instance
+#   bin/agent show                        show an editor
+#   bin/agent open image.png              open an image in a new editor
+#   bin/agent screenshot out.png          save the frontmost editor as a PNG
+#   bin/agent log                         print the agent instance's output
+#   bin/agent quit                        stop the agent instance
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+SNITT_AGENT=1
+SNITT_AGENT_HOME="${SNITT_AGENT_HOME:-$ROOT/build/agent/home}"
+export SNITT_AGENT SNITT_AGENT_HOME
+# Reuse the Qt SDK of the last build so agents need no Qt setup of their own.
+if [ -z "${SNITT_QMAKE:-}" ] && [ -f "$ROOT/build/.snitt-qmake" ]; then
+    SNITT_QMAKE="$(cat "$ROOT/build/.snitt-qmake")"
+    export SNITT_QMAKE
+fi
+AGENT_DIR="$ROOT/build/agent"
+LOG="$AGENT_DIR/snitt.log"
+if [ "$(uname -s)" = Darwin ]; then
+    BIN="$AGENT_DIR/Snitt.app/Contents/MacOS/snitt"
+else
+    BIN="$AGENT_DIR/snitt"
+fi
+# One HiDPI laptop-sized screen unless the caller picks another configuration.
+if [ -z "${SNITT_AGENT_SCREENS:-}" ]; then
+    SNITT_AGENT_SCREENS="$AGENT_DIR/screens.json"
+    export SNITT_AGENT_SCREENS
+fi
+
+usage() { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+
+absolute() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s/%s\n' "$(pwd -P)" "$1" ;;
+    esac
+}
+
+running() { [ -x "$BIN" ] && "$BIN" --ping 2>/dev/null; }
+
+send() {
+    running || { echo "The agent instance is not running; use bin/agent start." >&2; exit 1; }
+    "$BIN" "$@"
+}
+
+[ "$#" -gt 0 ] || usage
+COMMAND="$1"; shift
+case "$COMMAND" in
+    start)
+        ! running || "$BIN" --quit
+        "$ROOT/bin/build"
+        mkdir -p "$AGENT_DIR" "$SNITT_AGENT_HOME"
+        # A private copy: later builds replace build/Snitt.app, possibly while
+        # the user runs it, and must not replace the agent's running bundle.
+        if [ "$(uname -s)" = Darwin ]; then
+            rm -rf "$AGENT_DIR/Snitt.app"
+            ditto "$ROOT/build/Snitt.app" "$AGENT_DIR/Snitt.app"
+        else
+            cp "$ROOT/build/snitt" "$BIN"
+        fi
+        [ -f "$AGENT_DIR/screens.json" ] || cat > "$AGENT_DIR/screens.json" <<'JSON'
+{"screens": [{"name": "Agent", "x": 0, "y": 0, "width": 3024, "height": 1964, "dpr": 2}]}
+JSON
+        if [ "$#" -gt 0 ]; then
+            case "$1" in -*) ;; *) set -- "$(absolute "$1")" ;; esac
+        else
+            set -- --background
+        fi
+        # Detached so the calling agent's command returns; nothing is unsigned
+        # or permission-gated because agent mode never captures the desktop.
+        nohup "$BIN" "$@" < /dev/null > "$LOG" 2>&1 &
+        i=0
+        until running; do
+            i=$((i + 1))
+            if [ "$i" -ge 50 ]; then
+                echo "The agent instance did not start; its log follows." >&2
+                cat "$LOG" >&2
+                exit 1
+            fi
+            sleep 0.2
+        done
+        # The instance accepts commands just before it handles its launch
+        # arguments; let it open the editor before callers take a screenshot.
+        sleep 0.5
+        echo "Agent instance running; log: $LOG"
+        ;;
+    show) send --show ;;
+    open)
+        [ "$#" -eq 1 ] || usage
+        send "$(absolute "$1")"
+        ;;
+    screenshot)
+        [ "$#" -eq 1 ] || usage
+        OUT="$(absolute "$1")"
+        rm -f "$OUT"
+        send --screenshot "$OUT"
+        i=0
+        until [ -f "$OUT" ]; do
+            i=$((i + 1))
+            if [ "$i" -ge 50 ]; then
+                echo "No screenshot was saved; the agent log follows." >&2
+                tail -n 20 "$LOG" >&2
+                exit 1
+            fi
+            sleep 0.1
+        done
+        echo "$OUT"
+        ;;
+    log) cat "$LOG" ;;
+    quit) ! running || "$BIN" --quit ;;
+    *) usage ;;
+esac

@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QStandardPaths>
 #include <QUuid>
 #ifdef Q_OS_WIN
@@ -32,6 +33,9 @@ QString recording::toolPath(const QString &tool) {
 
 bool recording::revealSavedFile(const QString &path) {
     if (!QFileInfo(path).isFile()) return false;
+    // Offscreen runs (tests and the bin/agent instance) must not bring Finder
+    // or Explorer to the front; the existing file is the observable result.
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) return true;
 #ifdef Q_OS_MACOS
     return QProcess::startDetached(QStringLiteral("/usr/bin/open"), {QStringLiteral("-R"), path});
 #elif defined(Q_OS_WIN)

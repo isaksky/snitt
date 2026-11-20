@@ -5,6 +5,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include <QSaveFile>
 #include <QTimer>
 
 struct EditorSessions::Session : QObject {
@@ -181,4 +182,33 @@ void EditorSessions::removeSession(Session *session) {
     m_settings->saveEditorState();
     if (m_lastActive == session) m_lastActive = nullptr;
     session->deleteLater();
+}
+
+bool EditorSessions::saveScreenshot(const QString &path) {
+    if (path.isEmpty()) {
+        qWarning("--screenshot needs an output PNG path.");
+        return false;
+    }
+    QList<Session *> candidates;
+    if (m_lastActive) candidates.append(m_lastActive);
+    for (auto it = m_sessions.crbegin(); it != m_sessions.crend(); ++it)
+        if (*it != m_lastActive) candidates.append(*it);
+    QQuickWindow *window = nullptr;
+    for (auto *session : std::as_const(candidates)) {
+        auto *review = session->window->findChild<QQuickWindow *>(QStringLiteral("recordingReviewWindow"));
+        if (review && review->isVisible()) window = review;
+        else if (session->window->isVisible()) window = session->window;
+        if (window) break;
+    }
+    if (!window) {
+        qWarning("No visible editor to screenshot; pass --show or an image path first.");
+        return false;
+    }
+    // QSaveFile publishes the PNG only when complete, so callers can poll for it.
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !window->grabWindow().save(&file, "PNG") || !file.commit()) {
+        qWarning("Could not save screenshot to %s: %s", qUtf8Printable(path), qUtf8Printable(file.errorString()));
+        return false;
+    }
+    return true;
 }

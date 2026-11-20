@@ -23,6 +23,8 @@ public:
     Q_INVOKABLE void showEditor();
     Q_INVOKABLE void openImage(const QUrl &file);
     Q_INVOKABLE void closeEditor(QObject *window);
+    // Saves the frontmost visible editor or recording review as a PNG.
+    bool saveScreenshot(const QString &path);
 signals:
     void error(const QString &message);
 protected:

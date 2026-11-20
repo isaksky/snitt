@@ -1,3 +1,4 @@
+#include "headless.h"
 #include <QtTest>
 #include <QApplication>
 #include <QClipboard>
